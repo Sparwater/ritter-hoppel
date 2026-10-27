@@ -1671,7 +1671,7 @@ function gameOver() {
   $("nameInput").value = LS.get("hoppel.name", "");
   highlight = { local: null, global: null };
   showPanel("over");
-  renderBoards();
+  renderBoards(); loadGlobal();
 }
 
 $("startBtn").addEventListener("click", startGame);
@@ -1689,7 +1689,15 @@ document.addEventListener("visibilitychange", () => { if (document.hidden) pause
 window.addEventListener("blur", pauseGame);
 
 /* ---------- Highscores ---------- */
-let db = null, canWrite = true, globalScores = null, tab = "local", saved = false;
+/* Gemeinsame Bestenliste über Supabase.
+   Hier die Project URL und den Publishable key (bzw. anon key) eintragen.
+   Beides leer lassen = nur Bestenliste auf dem eigenen Gerät. */
+const SUPABASE_URL = "https://wngpwcyszqlleuhxzrwz.supabase.co";
+const SUPABASE_KEY = "sb_publishable_jZgiqN88AXFfkuU_L7xtrw_TWxnm0ny";
+
+const online = !!(SUPABASE_URL && SUPABASE_KEY);
+const API = SUPABASE_URL.replace(/\/+$/, "") + "/rest/v1/scores";
+let globalScores = null, tab = online ? "global" : "local", saved = false;
 let highlight = { local: null, global: null };
 let localScores = LS.get("hoppel.scores", []);
 
@@ -1701,29 +1709,46 @@ function cleanEntry(d) {
   };
 }
 
+async function loadGlobal() {
+  if (!online) return;
+  try {
+    const r = await fetch(API + "?select=name,score,hero&order=score.desc,created_at.asc&limit=10", {
+      headers: { apikey: SUPABASE_KEY }, cache: "no-store"
+    });
+    if (!r.ok) throw new Error("http " + r.status);
+    const data = await r.json();
+    globalScores = Array.isArray(data) ? data : [];
+  } catch {
+    if (globalScores === null) globalScores = "error";
+  }
+  renderBoards();
+}
+
 function renderBoards() {
   document.querySelectorAll("[data-board]").forEach((el) => {
     el.textContent = "";
     const head = document.createElement("div"); head.className = "board-head";
     const h = document.createElement("h2"); h.textContent = "Bestenliste"; head.appendChild(h);
-    if (db) {
+    if (online) {
       const tabs = document.createElement("div"); tabs.className = "tabs"; tabs.setAttribute("role", "tablist");
       [["global", "Alle"], ["local", "Dieses Gerät"]].forEach(([id, label]) => {
         const b = document.createElement("button"); b.className = "tab"; b.type = "button";
         b.setAttribute("role", "tab"); b.setAttribute("aria-selected", String(tab === id));
         b.textContent = label;
-        b.addEventListener("click", () => { tab = id; renderBoards(); });
+        b.addEventListener("click", () => { tab = id; renderBoards(); if (id === "global") loadGlobal(); });
         tabs.appendChild(b);
       });
       head.appendChild(tabs);
     }
     el.appendChild(head);
 
-    const useGlobal = db && tab === "global";
-    const list = useGlobal ? (globalScores || []) : localScores.slice(0, 10);
-    if (useGlobal && globalScores === null) {
-      const p = document.createElement("div"); p.className = "empty"; p.textContent = "Liste wird geladen …"; el.appendChild(p); return;
+    const useGlobal = online && tab === "global";
+    if (useGlobal && (globalScores === null || globalScores === "error")) {
+      const p = document.createElement("div"); p.className = "empty";
+      p.textContent = globalScores === null ? "Liste wird geladen …" : "Die gemeinsame Liste ist gerade nicht erreichbar. Gibt es Internet?";
+      el.appendChild(p); return;
     }
+    const list = useGlobal ? globalScores : localScores.slice(0, 10);
     if (!list.length) {
       const p = document.createElement("div"); p.className = "empty";
       p.textContent = "Noch keine Einträge. Der erste Platz ist frei!"; el.appendChild(p); return;
@@ -1732,7 +1757,10 @@ function renderBoards() {
     list.forEach((raw, i) => {
       const d = cleanEntry(raw);
       const li = document.createElement("li");
-      if ((useGlobal && raw.id && raw.id === highlight.global) || (!useGlobal && raw.id && raw.id === highlight.local)) li.className = "me";
+      const mine = useGlobal
+        ? (highlight.global && d.name === highlight.global.name && d.score === highlight.global.score)
+        : (raw.id && raw.id === highlight.local);
+      if (mine) li.className = "me";
       const rk = document.createElement("span"); rk.className = "rk"; rk.textContent = (i + 1) + ".";
       const nm = document.createElement("span"); nm.className = "nm"; nm.textContent = d.name;
       if (d.hero) { const sm = document.createElement("small"); sm.textContent = d.hero; nm.appendChild(sm); }
@@ -1747,13 +1775,10 @@ $("saveForm").addEventListener("submit", async (e) => {
   e.preventDefault();
   if (saved || !g) return;
   saved = true;
-  const name = ($("nameInput").value.trim() || "Hoppler").slice(0, 14);
+  const name = ($("nameInput").value.replace(/[\u0000-\u001f<>]/g, "").trim() || "Hoppler").slice(0, 14);
   LS.set("hoppel.name", name);
-  const entry = {
-    name, hero, score: score(), lettuce: g.lettuce, carrots: g.carrots, foes: g.foes, foxes: g.foxes, world: g.stage + 1,
-    meters: Math.floor(g.dist / 40), at: Date.now()
-  };
-  const id = "l" + entry.at.toString(36) + Math.random().toString(36).slice(2, 6);
+  const entry = { name, hero, score: score(), world: g.stage + 1, meters: Math.floor(g.dist / M) };
+  const id = "l" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
   localScores.push({ id, name: entry.name, score: entry.score, hero });
   localScores.sort((a, b) => b.score - a.score);
   localScores = localScores.slice(0, 20);
@@ -1762,21 +1787,28 @@ $("saveForm").addEventListener("submit", async (e) => {
   $("saveBtn").disabled = true; $("nameInput").disabled = true;
   const note = $("saveNote");
 
-  if (db && canWrite) {
+  if (online) {
+    note.textContent = "Wird eingetragen …"; note.hidden = false;
     try {
-      const ref = await db.collection("scores").add(entry);
-      highlight.global = ref.id; tab = "global";
-      note.textContent = "Eingetragen!"; note.hidden = false;
-    } catch (err) {
-      canWrite = false; tab = "local";
-      note.textContent = "In die gemeinsame Liste konnte nicht eingetragen werden. Dein Ergebnis steht unter „Dieses Gerät“.";
-      note.hidden = false;
+      const r = await fetch(API, {
+        method: "POST",
+        headers: { apikey: SUPABASE_KEY, "Content-Type": "application/json", Prefer: "return=minimal" },
+        body: JSON.stringify({
+          name: entry.name, score: Math.min(200000, entry.score), hero: entry.hero,
+          world: Math.min(999, entry.world), meters: Math.min(1000000, entry.meters)
+        })
+      });
+      if (!r.ok) throw new Error("http " + r.status);
+      highlight.global = { name: entry.name, score: entry.score }; tab = "global";
+      note.textContent = "Eingetragen!";
+      await loadGlobal();
+    } catch {
+      tab = "local";
+      note.textContent = "Die gemeinsame Liste ist gerade nicht erreichbar. Dein Ergebnis steht unter „Dieses Gerät“.";
     }
   } else {
     tab = "local";
-    note.textContent = db
-      ? "Für die gemeinsame Liste fehlen dir Mitmach-Rechte. Dein Ergebnis steht unter „Dieses Gerät“."
-      : "Eingetragen! Die Liste wird auf diesem Gerät gespeichert.";
+    note.textContent = "Eingetragen! Die Liste wird auf diesem Gerät gespeichert.";
     note.hidden = false;
   }
   renderBoards();
@@ -1811,6 +1843,7 @@ if (TEST) window.__hop = { get g() { return g; }, get mode() { return mode; } };
 newGame();
 showPanel("start");
 renderBoards();
+loadGlobal();
 requestAnimationFrame(frame);
 })();
 </script>
