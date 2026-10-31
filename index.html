@@ -180,6 +180,7 @@ ol.scores li .rk { font-family: var(--f-display); color: var(--muted); }
 ol.scores li:nth-child(1) .rk { color: #f6c445; }
 ol.scores li:nth-child(2) .rk { color: #dfe4ea; }
 ol.scores li:nth-child(3) .rk { color: #e39b5c; }
+ol.scores li .nm small.rec { color: var(--ink); background: #f6c445; border-radius: 6px; padding: 0 5px; font-weight: 700; }
 ol.scores li .nm small { font-weight: 400; color: var(--muted); margin-left: 6px; font-size: 12px; }
 ol.scores li.me .nm small { color: var(--ink); }
 ol.scores li .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
@@ -1709,15 +1710,32 @@ function cleanEntry(d) {
   };
 }
 
+/* Weekly board: every Monday 00:00 the list starts fresh, only the all-time record holder stays.
+   Nothing is deleted – the game just shows the record plus this week's entries. */
+function weekStart() {
+  const d = new Date();
+  d.setHours(0, 0, 0, 0);
+  d.setDate(d.getDate() - ((d.getDay() + 6) % 7)); // back to Monday
+  return d;
+}
 async function loadGlobal() {
   if (!online) return;
   try {
-    const r = await fetch(API + "?select=name,score,hero&order=score.desc,created_at.asc&limit=10", {
-      headers: { apikey: SUPABASE_KEY }, cache: "no-store"
-    });
-    if (!r.ok) throw new Error("http " + r.status);
-    const data = await r.json();
-    globalScores = Array.isArray(data) ? data : [];
+    const q = "?select=id,name,score,hero&order=score.desc,created_at.asc";
+    const opt = { headers: { apikey: SUPABASE_KEY }, cache: "no-store" };
+    const [rRec, rWeek] = await Promise.all([
+      fetch(API + q + "&limit=1", opt),
+      fetch(API + q + "&limit=10&created_at=gte." + encodeURIComponent(weekStart().toISOString()), opt),
+    ]);
+    if (!rRec.ok || !rWeek.ok) throw new Error("http");
+    const rec = (await rRec.json())[0];
+    let week = await rWeek.json();
+    if (!Array.isArray(week)) week = [];
+    if (rec) {
+      rec.record = true;
+      week = [rec, ...week.filter((e) => e.id !== rec.id)].slice(0, 10);
+    }
+    globalScores = week;
   } catch {
     if (globalScores === null) globalScores = "error";
   }
@@ -1729,6 +1747,7 @@ function renderBoards() {
     el.textContent = "";
     const head = document.createElement("div"); head.className = "board-head";
     const h = document.createElement("h2"); h.textContent = "Bestenliste"; head.appendChild(h);
+    const useGlobalHead = online && tab === "global";
     if (online) {
       const tabs = document.createElement("div"); tabs.className = "tabs"; tabs.setAttribute("role", "tablist");
       [["global", "Alle"], ["local", "Dieses Gerät"]].forEach(([id, label]) => {
@@ -1741,6 +1760,11 @@ function renderBoards() {
       head.appendChild(tabs);
     }
     el.appendChild(head);
+    if (useGlobalHead) {
+      const sub = document.createElement("p"); sub.className = "note";
+      sub.textContent = "Diese Woche · startet jeden Montag neu. Nur der Rekord bleibt stehen.";
+      el.appendChild(sub);
+    }
 
     const useGlobal = online && tab === "global";
     if (useGlobal && (globalScores === null || globalScores === "error")) {
@@ -1761,9 +1785,11 @@ function renderBoards() {
         ? (highlight.global && d.name === highlight.global.name && d.score === highlight.global.score)
         : (raw.id && raw.id === highlight.local);
       if (mine) li.className = "me";
+      if (useGlobal && raw.record) li.classList.add("record");
       const rk = document.createElement("span"); rk.className = "rk"; rk.textContent = (i + 1) + ".";
       const nm = document.createElement("span"); nm.className = "nm"; nm.textContent = d.name;
       if (d.hero) { const sm = document.createElement("small"); sm.textContent = d.hero; nm.appendChild(sm); }
+      if (useGlobal && raw.record) { const rb = document.createElement("small"); rb.className = "rec"; rb.textContent = "Rekord"; nm.appendChild(rb); }
       const pt = document.createElement("span"); pt.className = "pt"; pt.textContent = d.score;
       li.append(rk, nm, pt); ol.appendChild(li);
     });
